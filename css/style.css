@@ -31,6 +31,13 @@ body{
   clip-path:polygon(8px 0,100% 0,calc(100% - 8px) 100%,0 100%);
 }
 .tab.active{ background:var(--card); color:var(--ink); position:relative; z-index:2; }
+.tab-spacer{ flex:1; }
+.tab-user{ display:flex; align-items:center; gap:8px; font-size:11px; color:var(--ink-soft); padding:0 4px; }
+
+/* ---- Auth screen ---- */
+.auth-error{ background:#F8E4E1; border:1px solid var(--vermillion); color:var(--vermillion); padding:8px 10px; font-size:12px; margin-bottom:10px; }
+.auth-message{ background:#EFF1E9; border:1px solid var(--moss); color:var(--moss); padding:8px 10px; font-size:12px; margin-bottom:10px; }
+.auth-toggle{ margin-top:12px; font-size:12px; color:var(--ink-soft); }
 
 /* ---- Cover strip ---- */
 .cover{

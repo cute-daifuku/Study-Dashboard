@@ -1,4 +1,3 @@
-const STORAGE_KEY = 'study-dashboard-v1';
 const CATEGORIES = [
   {key:'公法系', part:'第一部', subjects:['憲法','行政法']},
   {key:'刑事系', part:'第二部', subjects:['刑法','刑事訴訟法']},
@@ -23,22 +22,31 @@ let data = null;
 let view = 'dashboard'; // 'dashboard' | 'stats'
 let activeChips = new Set();
 let draftSlots = zeroSlots();
+let currentUser = null;
+let authMode = 'signin'; // 'signin' | 'signup'
 
 async function loadData(){
-  try{
-    const raw = window.localStorage.getItem(STORAGE_KEY);
-    if(raw){
-      const d = JSON.parse(raw);
-      d.logs.forEach(l=>{ if(!l.timeSlots) l.timeSlots = zeroSlots(); });
-      if(!d.reviewList) d.reviewList = [];
-      return d;
-    }
-  }catch(e){ /* not found or invalid -> fall through */ }
-  return defaultData();
+  const { data: row, error } = await supabaseClient
+    .from('study_data')
+    .select('data')
+    .eq('user_id', currentUser.id)
+    .maybeSingle();
+  if(error){ console.error('load failed', error); return defaultData(); }
+  if(row && row.data && row.data.subjects){
+    const d = row.data;
+    d.logs.forEach(l=>{ if(!l.timeSlots) l.timeSlots = zeroSlots(); });
+    if(!d.reviewList) d.reviewList = [];
+    return d;
+  }
+  const fresh = defaultData();
+  await supabaseClient.from('study_data').insert({ user_id: currentUser.id, data: fresh });
+  return fresh;
 }
 async function saveData(){
-  try{ window.localStorage.setItem(STORAGE_KEY, JSON.stringify(data)); }
-  catch(e){ console.error('storage save failed', e); }
+  const { error } = await supabaseClient
+    .from('study_data')
+    .upsert({ user_id: currentUser.id, data, updated_at: new Date().toISOString() });
+  if(error) console.error('storage save failed', error);
 }
 
 function fmtDate(d){
@@ -112,13 +120,73 @@ function renderTabs(){
   document.getElementById('tabs').innerHTML = `
     <div class="tab ${view==='dashboard'?'active':''}" data-view="dashboard">進捗ファイル</div>
     <div class="tab ${view==='stats'?'active':''}" data-view="stats">集計ページ</div>
+    <div class="tab-spacer"></div>
+    <div class="tab-user">${currentUser.email}<button id="logoutBtn" class="reset-link" type="button">ログアウト</button></div>
   `;
   document.querySelectorAll('.tab').forEach(t=>t.addEventListener('click', ()=>{ view=t.dataset.view; render(); }));
+  document.getElementById('logoutBtn').addEventListener('click', async ()=>{ await supabaseClient.auth.signOut(); });
 }
 
 function render(){
+  if(!currentUser){
+    document.getElementById('tabs').innerHTML = '';
+    renderAuth();
+    return;
+  }
   renderTabs();
   if(view==='dashboard') renderDashboard(); else renderStats();
+}
+
+function renderAuth(message, errorMsg){
+  const app = document.getElementById('app');
+  const isSignin = authMode==='signin';
+  app.innerHTML = `
+    <div class="cover">
+      <div>
+        <div class="case-no">FILE No. 予備-2027 / 認証</div>
+        <h1>進捗ファイル｜予備試験対策</h1>
+        <div class="sub">${isSignin ? 'ログイン' : '新規登録'}</div>
+      </div>
+    </div>
+    <div class="log-box auth-box">
+      <div class="section-head" style="margin-top:0;"><span class="part">認証</span><h2>${isSignin ? 'ログイン' : '新規登録'}</h2></div>
+      ${errorMsg ? `<div class="auth-error">${errorMsg.replace(/</g,'&lt;')}</div>` : ''}
+      ${message ? `<div class="auth-message">${message.replace(/</g,'&lt;')}</div>` : ''}
+      <div class="row"><span class="label">メール</span><input type="email" id="authEmail" class="memo-input" style="width:240px;" autocomplete="email"></div>
+      <div class="row"><span class="label">パスワード</span><input type="password" id="authPassword" class="memo-input" style="width:240px;" autocomplete="${isSignin?'current-password':'new-password'}"></div>
+      <div><button class="log-submit" id="authSubmit">${isSignin ? 'ログイン' : '登録する'}</button></div>
+      <div class="auth-toggle">
+        ${isSignin
+          ? 'アカウントをお持ちでないですか？ <button type="button" id="authToggle" class="reset-link">新規登録はこちら</button>'
+          : 'すでにアカウントをお持ちですか？ <button type="button" id="authToggle" class="reset-link">ログインはこちら</button>'}
+      </div>
+    </div>
+  `;
+  document.getElementById('authToggle').addEventListener('click', ()=>{
+    authMode = isSignin ? 'signup' : 'signin';
+    renderAuth();
+  });
+  const submit = async ()=>{
+    const email = document.getElementById('authEmail').value.trim();
+    const password = document.getElementById('authPassword').value;
+    if(!email || !password){ renderAuth(null, 'メールとパスワードを入力してください'); return; }
+    document.getElementById('authSubmit').disabled = true;
+    try{
+      if(authMode==='signin'){
+        const { error } = await supabaseClient.auth.signInWithPassword({email, password});
+        if(error) throw error;
+      } else {
+        const { error } = await supabaseClient.auth.signUp({email, password});
+        if(error) throw error;
+        renderAuth('確認メールを送信しました。メール内のリンクを開いてからログインしてください。');
+        return;
+      }
+    }catch(e){
+      renderAuth(null, e.message);
+    }
+  };
+  document.getElementById('authSubmit').addEventListener('click', submit);
+  document.getElementById('authPassword').addEventListener('keydown', (e)=>{ if(e.key==='Enter') submit(); });
 }
 
 function renderDashboard(){
@@ -428,7 +496,15 @@ function renderStats(){
   `;
 }
 
-(async ()=>{
-  data = await loadData();
-  render();
-})();
+supabaseClient.auth.onAuthStateChange((event, session) => {
+  if(session){
+    currentUser = session.user;
+    loadData().then(d=>{ data = d; render(); });
+  } else {
+    currentUser = null;
+    data = null;
+    activeChips = new Set();
+    draftSlots = zeroSlots();
+    render();
+  }
+});
