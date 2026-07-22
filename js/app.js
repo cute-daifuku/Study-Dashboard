@@ -15,15 +15,18 @@ function defaultData(){
   CATEGORIES.forEach(c=>c.subjects.forEach(s=>{
     subjects[s] = {category:c.key, tanto:{maru:0,sankaku:0,batsu:0}, kiso:{lap1:0, lap2:0}};
   }));
-  return {subjects, logs:[], reviewList:[]};
+  return {subjects, logs:[], reviewList:[], completedTasks:{}};
 }
 
 let data = null;
-let view = 'dashboard'; // 'dashboard' | 'stats'
+let view = 'dashboard'; // 'dashboard' | 'stats' | 'calendar'
 let activeChips = new Set();
 let draftSlots = zeroSlots();
 let currentUser = null;
 let authMode = 'signin'; // 'signin' | 'signup'
+const today = new Date();
+let calYear = today.getFullYear();
+let calMonth = today.getMonth(); // 0-11
 
 async function loadData(){
   const { data: row, error } = await supabaseClient
@@ -36,6 +39,7 @@ async function loadData(){
     const d = row.data;
     d.logs.forEach(l=>{ if(!l.timeSlots) l.timeSlots = zeroSlots(); });
     if(!d.reviewList) d.reviewList = [];
+    if(!d.completedTasks) d.completedTasks = {};
     return d;
   }
   const fresh = defaultData();
@@ -119,6 +123,7 @@ function groupLogs(keyFn, labelFn){
 function renderTabs(){
   document.getElementById('tabs').innerHTML = `
     <div class="tab ${view==='dashboard'?'active':''}" data-view="dashboard">進捗ファイル</div>
+    <div class="tab ${view==='calendar'?'active':''}" data-view="calendar">カレンダー</div>
     <div class="tab ${view==='stats'?'active':''}" data-view="stats">集計ページ</div>
     <div class="tab-spacer"></div>
     <div class="tab-user">${currentUser.email}<button id="logoutBtn" class="reset-link" type="button">ログアウト</button></div>
@@ -134,7 +139,9 @@ function render(){
     return;
   }
   renderTabs();
-  if(view==='dashboard') renderDashboard(); else renderStats();
+  if(view==='dashboard') renderDashboard();
+  else if(view==='calendar') renderCalendar();
+  else renderStats();
 }
 
 function renderAuth(message, errorMsg){
@@ -189,12 +196,67 @@ function renderAuth(message, errorMsg){
   document.getElementById('authPassword').addEventListener('keydown', (e)=>{ if(e.key==='Enter') submit(); });
 }
 
+function renderCalendar(){
+  const app = document.getElementById('app');
+  const first = new Date(calYear, calMonth, 1);
+  const firstWeekday = first.getDay(); // 0=Sun
+  const daysInMonth = new Date(calYear, calMonth+1, 0).getDate();
+  const todayKey = todayStr();
+
+  const cells = [];
+  for(let i=0;i<firstWeekday;i++) cells.push(null);
+  for(let d=1; d<=daysInMonth; d++) cells.push(d);
+  while(cells.length % 7 !== 0) cells.push(null);
+
+  const dowLabels = ['日','月','火','水','木','金','土'];
+
+  app.innerHTML = `
+    <div class="cover">
+      <div>
+        <div class="case-no">FILE No. 予備-2027 / 学習カレンダー</div>
+        <h1>進捗ファイル｜予備試験対策</h1>
+        <div class="sub">月間スケジュール</div>
+      </div>
+    </div>
+
+    <div class="cal-nav">
+      <button type="button" id="calPrev">← 前月</button>
+      <span class="cal-title">${calYear}年 ${calMonth+1}月</span>
+      <button type="button" id="calNext">翌月 →</button>
+    </div>
+    <div class="cal-grid">
+      ${dowLabels.map((l,i)=>`<div class="cal-dow ${i===0?'sun':''}${i===6?'sat':''}">${l}</div>`).join('')}
+      ${cells.map(d=>{
+        if(d===null) return `<div class="cal-cell empty"></div>`;
+        const key = `${calYear}-${String(calMonth+1).padStart(2,'0')}-${String(d).padStart(2,'0')}`;
+        const tasks = CALENDAR_TASKS[key] || [];
+        const isToday = key===todayKey;
+        return `<div class="cal-cell ${isToday?'today':''}">
+          <div class="cal-daynum">${d}</div>
+          ${tasks.map(t=>`<span class="cal-task">${t.text.replace(/</g,'&lt;')}</span>`).join('')}
+        </div>`;
+      }).join('')}
+    </div>
+  `;
+
+  document.getElementById('calPrev').addEventListener('click', ()=>{
+    calMonth--; if(calMonth<0){ calMonth=11; calYear--; }
+    render();
+  });
+  document.getElementById('calNext').addEventListener('click', ()=>{
+    calMonth++; if(calMonth>11){ calMonth=0; calYear++; }
+    render();
+  });
+}
+
 function renderDashboard(){
   const streak = calcStreak();
   const app = document.getElementById('app');
   const todayEntry = data.logs.find(l=>l.date===todayStr());
   if(todayEntry) draftSlots = {...todayEntry.timeSlots};
   const draftTotal = TIME_SLOTS.reduce((a,s)=>a+(Number(draftSlots[s])||0),0);
+  const todayTasks = CALENDAR_TASKS[todayStr()] || [];
+  const completedToday = data.completedTasks[todayStr()] || [];
 
   app.innerHTML = `
     <div class="cover">
@@ -242,6 +304,18 @@ function renderDashboard(){
 
     <div class="log-box">
       <div class="section-head" style="margin-top:0;"><span class="part">記録</span><h2>今日の学習ログ</h2></div>
+
+      ${todayTasks.length>0 ? `
+      <div class="row" style="margin-top:4px;"><span class="label">今日のタスク</span></div>
+      <div class="todo-list" id="todoList">
+        ${todayTasks.map((t,i)=>`
+          <label class="todo-item">
+            <input type="checkbox" data-todo-idx="${i}" ${completedToday.includes(i)?'checked':''}>
+            <span>${t.text.replace(/</g,'&lt;')}</span>
+          </label>
+        `).join('')}
+      </div>
+      ` : ''}
 
       <div class="row" style="margin-top:4px;"><span class="label">勉強した科目</span></div>
       <div class="chips" id="chips">
@@ -293,6 +367,23 @@ function renderDashboard(){
     <div class="footer-actions"><button class="reset-link" id="resetBtn">データをリセット</button></div>
   `;
 
+  app.querySelectorAll('[data-todo-idx]').forEach(cb=>{
+    cb.addEventListener('change', ()=>{
+      const idx = Number(cb.dataset.todoIdx);
+      const key = todayStr();
+      const list = data.completedTasks[key] || (data.completedTasks[key] = []);
+      if(cb.checked){
+        if(!list.includes(idx)) list.push(idx);
+        const task = todayTasks[idx];
+        if(task && task.subject && ALL_SUBJECTS.includes(task.subject)){
+          activeChips.add(task.subject);
+        }
+      } else {
+        data.completedTasks[key] = list.filter(i=>i!==idx);
+      }
+      saveData(); render();
+    });
+  });
   app.querySelectorAll('[data-mark]').forEach(btn=>{
     btn.addEventListener('click', ()=>{
       const s = btn.dataset.subject, m = btn.dataset.mark, delta = Number(btn.dataset.delta);
